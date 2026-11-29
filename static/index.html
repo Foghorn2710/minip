@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b0b0c">
+<title>clipping.in</title>
+<link rel="manifest" href="/static/manifest.json">
+<link rel="icon" href="/static/clipping-icon-3d.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Inter:wght@400;500;600;700;800&family=Space+Mono:wght@400;700&display=swap">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<canvas id="fx" aria-hidden="true"></canvas>
+<div class="glow" aria-hidden="true"></div>
+
+<div class="page">
+<header class="nav">
+  <div class="wrap nav-in">
+    <a class="logo" href="#clips" aria-label="clippng.in home">Clippng.in</a>
+    <nav class="links" aria-label="Main">
+      <a href="#clips" id="nav-clips">Clips</a>
+      <a href="#invoices" id="nav-invoices">Invoices</a>
+      <a href="#earnings" id="nav-earnings">Earnings</a>
+      <a href="#ai" id="nav-ai">AI Model</a>
+      <a href="#faq" id="nav-faq">FAQ &amp; Contact</a>
+    </nav>
+    <a class="btn o sm" href="#invoices">Create invoice</a>
+  </div>
+</header>
+
+<main>
+<!-- CLIPS -->
+<section id="view-clips">
+  <div class="wrap">
+    <div class="hero">
+      <div>
+        <div class="mono eyebrow">Upload studio</div>
+        <h1 class="disp">Upload video here</h1>
+        <p class="lead">Upload one long video, press Clip, and the AI finds the best moments and cuts them into short vertical clips. Publish the ones you keep and bill them in seconds.</p>
+        <div class="cta">
+          <button class="btn o" id="hero-upload" type="button">Upload a clip</button>
+          <a class="btn" href="#invoices">Create invoice</a>
+        </div>
+        <div class="hstats">
+          <div><b id="st-clips">0</b><span class="mono">Uploads</span></div>
+          <div><b id="st-made">0</b><span class="mono">Clips made</span></div>
+          <div><b id="st-pub">0</b><span class="mono">Published</span></div>
+          <div><b id="st-inv">0</b><span class="mono">Invoices</span></div>
+        </div>
+      </div>
+      <div class="stagecol"><div class="phones" id="phones" aria-label="Clip preview"></div><div class="dlbar" id="dlbar"></div></div>
+    </div>
+
+    <div class="panel" id="panel">
+      <h2 class="disp">Drop a video here.<span>The AI does the cutting.</span></h2>
+      <p>Drag a video file onto this card or press Upload file. Then press Clip it, or turn on Auto-clip to skip that step. Pick a format: vertical crop follows the speaker's face, vertical with blur keeps the whole frame, and original shape keeps the source ratio.</p>
+      <div class="barrow">
+        <button class="btn o" id="pick-btn" type="button">Upload file</button>
+        <input id="file-input" type="file" accept="video/*" multiple hidden>
+        <label class="bar steer"><input id="opt-kw" type="text" maxlength="120" placeholder="Steer the AI: keywords like money, secret, mistake" aria-label="Steering keywords"></label>
+        <div class="set">
+          <label class="sw"><input type="checkbox" id="opt-auto"><span class="knob"></span><span>Auto-clip after upload</span></label>
+          <label class="sel"><span>Make</span><select id="opt-n"><option value="3">3 clips</option><option value="5">5 clips</option><option value="8">8 clips</option></select></label>
+          <label class="sel"><span>Format</span><select id="opt-fmt"><option value="crop">Vertical crop</option><option value="blur">Vertical with blur</option><option value="original">Original shape</option></select></label>
+          <label class="sel"><span>Each about</span><select id="opt-len"><option value="15">15 sec</option><option value="30">30 sec</option><option value="45">45 sec</option><option value="60">60 sec</option></select></label>
+        </div>
+      </div>
+    </div>
+
+    <div id="clipbar" class="clipbar" hidden></div>
+
+    <div id="results" hidden>
+      <div class="sec-head">
+        <div><h2 class="disp">Your clips</h2><p id="res-sub"></p></div>
+        <button class="btn sm" id="res-invoice" type="button">Add all to an invoice</button>
+      </div>
+      <div id="resgrid"></div>
+    </div>
+
+    <div class="sec-head">
+      <div><h2 class="disp" id="lib-title">Sample clips</h2><p id="lib-sub"></p></div>
+    </div>
+    <div class="lib-grid" id="libgrid"></div>
+  </div>
+</section>
+
+<!-- INVOICES -->
+<section id="view-invoices" hidden>
+  <div class="wrap">
+    <div class="vhead">
+      <div class="mono eyebrow">Pay per publish</div>
+      <h1 class="disp">Publish a clip. Pay Rs <span id="rate-n">15</span>.</h1>
+      <p>Every clip you publish is added to your running bill. Generate an invoice whenever you like and download it as a PDF.</p>
+    </div>
+    <div class="bill card" id="bill-card">
+      <div class="bill-grid" id="bill-stats"></div>
+      <div class="bill-act">
+        <button class="btn o" id="gen-inv" type="button">Generate invoice PDF</button>
+        <span class="mono" id="bill-note"></span>
+      </div>
+      <div class="saved" id="bill-list"></div>
+    </div>
+    <div class="vhead">
+      <div class="mono eyebrow">Custom invoice</div>
+      <h1 class="disp">Build it while you type.</h1>
+      <p>Fill in the details on the left. The invoice updates on the right as you go.</p>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center">
+        <button class="btn" id="new-inv" type="button">New invoice</button>
+        <button class="btn o" id="save-inv" type="button">Save invoice</button>
+      </div>
+    </div>
+    <div class="inv">
+      <div class="form card">
+        <div><h3>From</h3><div class="cols">
+          <label class="f">Business name<input id="f-from-name" data-b="from.name"></label>
+          <label class="f">Email<input id="f-from-email" data-b="from.email" type="email"></label>
+          <label class="f span2">Address<textarea id="f-from-addr" data-b="from.addr"></textarea></label>
+        </div></div>
+        <div><h3>Bill to</h3><div class="cols">
+          <label class="f">Client name<input id="f-to-name" data-b="to.name"></label>
+          <label class="f">Client email<input id="f-to-email" data-b="to.email" type="email"></label>
+          <label class="f span2">Client address<textarea id="f-to-addr" data-b="to.addr"></textarea></label>
+        </div></div>
+        <div><h3>Details</h3><div class="cols">
+          <label class="f">Invoice number<input id="f-number" data-b="number"></label>
+          <label class="f">Currency<select id="f-cur" data-b="currency"><option value="INR">INR (₹)</option><option value="USD">USD ($)</option><option value="EUR">EUR (€)</option><option value="GBP">GBP (£)</option></select></label>
+          <label class="f">Issue date<input id="f-issue" data-b="issue" type="date"></label>
+          <label class="f">Due date<input id="f-due" data-b="due" type="date"></label>
+        </div></div>
+        <div><h3>Line items</h3>
+          <div class="items" id="items"></div>
+          <div class="addrow">
+            <button class="btn xs" id="add-item" type="button">+ Add item</button>
+            <button class="btn xs" id="add-clips" type="button">+ Add from clips</button>
+            <button class="btn xs" id="import-youtube" type="button">Import from YouTube</button>
+          </div>
+        </div>
+        <div><h3>Tax and discount</h3><div class="cols">
+          <label class="f">Tax label<input id="f-taxlabel" data-b="taxLabel"></label>
+          <label class="f">Tax rate (%)<input id="f-taxrate" data-b="taxRate" type="number" min="0" step="0.5"></label>
+          <label class="f">Discount (%)<input id="f-disc" data-b="discount" type="number" min="0" max="100" step="0.5"></label>
+        </div></div>
+        <div><h3>Notes</h3>
+          <label class="f"><textarea id="f-notes" data-b="notes" aria-label="Notes"></textarea></label>
+        </div>
+      </div>
+      <div class="preview-wrap">
+        <div id="paper" class="paper" aria-live="polite"></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn o xs" id="pdf-inv" type="button">Download PDF</button><button class="btn xs" id="copy-inv" type="button">Copy as text</button></div>
+      </div>
+    </div>
+    <div class="sec-head"><div><h2 class="disp">Saved invoices</h2></div></div>
+    <div id="saved" class="saved"></div>
+  </div>
+</section>
+
+<!-- EARNINGS -->
+<section id="view-earnings" hidden>
+  <div class="wrap">
+    <div class="vhead">
+      <div class="mono eyebrow">Creator calculator</div>
+      <h1 class="disp">What could your clips earn you?</h1>
+      <p>Model monthly payouts from your clip volume, average views and audience region.</p>
+    </div>
+    <div class="calc">
+      <div class="card">
+        <div><div class="cl"><span>1. Select platform</span></div><div class="chips" id="c-plat"></div></div>
+        <div><div class="cl"><span>2. Primary audience region</span></div><div class="chips r" id="c-reg"></div></div>
+        <div><div class="cl"><span>3. Average views per clip</span><em id="v-views">1M</em></div>
+          <div class="rwrap"><input class="rng" id="rng-views" type="range" min="0" max="6" step="1" value="4" aria-label="Average views per clip"></div>
+          <div class="ticks"><span>50K</span><span>100K</span><span>250K</span><span>500K</span><span>1M</span><span>2M</span><span>5M</span></div></div>
+        <div><div class="cl"><span>4. Clips posted per month</span><em id="v-clips">15 clips</em></div>
+          <div class="rwrap"><input class="rng" id="rng-clips" type="range" min="1" max="30" step="1" value="15" aria-label="Clips posted per month"></div>
+          <div class="ticks"><span>1 clip</span><span>15 clips</span><span>30 clips</span></div></div>
+      </div>
+      <div class="result">
+        <div class="mono">Your estimated monthly earnings</div>
+        <div class="big" id="r-range">$0</div>
+        <div class="sub" id="r-sub"></div>
+        <div class="rows" id="r-rows"></div>
+        <button class="btn k" id="bill-est" type="button">Bill this estimate</button>
+        <div class="fine">Estimates only. Real earnings depend on the platform, your audience and verification.</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- FAQ -->
+<!-- AI MODEL -->
+<section id="view-ai" hidden>
+  <div class="wrap">
+    <div class="vhead">
+      <div class="mono eyebrow">Under the hood</div>
+      <h1 class="disp">The model that picks your clips.</h1>
+      <p>A neural highlight model and a regressor score every moment on loudness, speech hooks and faces. They keep learning from your uploads and from what you publish.</p>
+    </div>
+    <div id="ai-content"><div class="empty">Loading model details...</div></div>
+  </div>
+</section>
+
+<section id="view-faq" hidden>
+  <div class="wrap">
+    <div class="vhead">
+      <h1 class="disp">Questions, answered.</h1>
+      <p>How uploads, invoices and estimates work in clippng.in.</p>
+    </div>
+    <div class="faq">
+      <details open><summary>How does clipping work?</summary><p>Upload a video, then press Clip it. The server transcribes the speech, reads the audio energy, tracks faces and scores every moment with the highlight model. The top moments are cut into vertical 9:16 MP4 files and ranked by a virality score. Turn on Auto-clip to skip the button. Steering keywords push the AI toward the topics you care about.</p></details>
+      <details><summary>How do I download a clip?</summary><p>Select a clip to open it on the phone, then press Download clip under the phone. Every clip tile has its own Download button, and each project has a Download all button that gives you a zip.</p></details>
+      <details><summary>What does Publish do?</summary><p>Publishing marks a clip as one you are using. It adds Rs 15 to your running bill and teaches the model which moments you liked. Share opens a caption box for YouTube Shorts, Instagram, LinkedIn or X.</p></details>
+      <details><summary>How do invoices work?</summary><p>On the Invoices tab, Generate invoice PDF bills every published clip that is not yet on an invoice. Below that, the custom invoice builder lets you write a free-form invoice with line items, tax and discount, then download it as a PDF.</p></details>
+      <details><summary>Where is my data stored?</summary><p>Uploads, clips, billing and invoices live on the server that runs this app. Custom invoices you save in the builder stay in this browser.</p></details>
+      <details><summary>Are the earning estimates guaranteed?</summary><p>No. They are illustrative ranges based on views, region and platform. Real payouts vary with your audience, the platform's rules and account verification.</p></details>
+    </div>
+    <div class="vhead" style="padding-block:64px 24px"><div class="mono eyebrow">Contact</div><h2 class="disp" style="font-size:clamp(30px,4.4vw,54px)">Talk to us.</h2><p>Ask for a demo or report a problem. Your message goes straight to the admin console.</p></div>
+    <form class="card contact" id="contact-form" novalidate>
+      <div class="cols">
+        <label class="f">Name<input id="ct-name" required maxlength="100" autocomplete="name"></label>
+        <label class="f">Email<input id="ct-email" type="email" required maxlength="120" autocomplete="email"></label>
+        <label class="f span2">Subject<input id="ct-subject" maxlength="160" placeholder="General demo inquiry"></label>
+        <label class="f span2">Message<textarea id="ct-msg" required maxlength="2000" rows="4"></textarea></label>
+      </div>
+      <div class="contact-act"><button class="btn o" id="ct-send" type="submit">Send message</button><span class="mono" id="ct-status" role="status"></span></div>
+    </form>
+  </div>
+</section>
+</main>
+<footer class="foot mono">© 2026 clipping.in · <a href="/admin">Admin console</a> · <a href="/docs">API</a></footer>
+</div>
+<div class="modal" id="modal" hidden><div class="mbox" role="dialog" aria-modal="true" aria-labelledby="m-title"><div class="mhead"><b id="m-title"></b><button class="mini" id="m-close" type="button">Close</button></div><div class="mbody" id="m-body"></div></div></div>
+<style>
+/* Grok chat widget */
+.chat{position:fixed;right:max(20px,env(safe-area-inset-right,0px));bottom:max(20px,env(safe-area-inset-bottom,0px));z-index:70;display:flex;flex-direction:column;align-items:flex-end;gap:10px}
+.chat-fab{width:60px;height:60px;padding:0;border:0;border-radius:50%;background:var(--o);color:var(--o-fg);display:grid;place-items:center;cursor:pointer;box-shadow:0 8px 24px rgba(255,79,31,.4);transition:transform .15s}
+.chat-fab:hover{transform:scale(1.08)}
+.chat-fab svg{width:30px;height:30px}
+.chat-box{width:min(340px,calc(100vw - 32px));height:440px;background:var(--card);border:1px solid var(--line);border-radius:18px;display:flex;flex-direction:column;overflow:hidden}
+.chat-head{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;border-bottom:1px solid var(--line)}
+.chat-msgs{flex:1;min-height:0;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:8px;font-size:14px}
+.cm{padding:8px 12px;border-radius:12px;max-width:85%;word-break:break-word;white-space:pre-wrap;background:var(--card2)}
+.cm.me{background:var(--o);color:var(--o-fg);align-self:flex-end}
+.cm.err{color:var(--danger)}
+.chat-in{display:flex;gap:8px;padding:10px;border-top:1px solid var(--line)}
+.chat-in input{flex:1;min-width:0;background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:9px 10px;color:var(--fg);font:inherit}
+</style>
+<div class="chat" id="chat-widget">
+  <div class="chat-box" id="chat-box" hidden>
+    <div class="chat-head"><b>Assistant</b><button class="mini" id="chat-close" type="button">Close</button></div>
+    <div class="chat-msgs" id="chat-messages"><div class="cm bot">Hi! Ask me anything about clipping, publishing or invoices.</div></div>
+    <form class="chat-in" id="chat-form"><input id="chat-input" type="text" maxlength="2000" placeholder="Ask something..." autocomplete="off"><button class="btn o xs" id="chat-send" type="submit">Send</button></form>
+  </div>
+  <button class="chat-fab" id="chat-toggle" type="button" aria-label="Open chat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="8" width="16" height="11" rx="4"/><path d="M12 4v4"/><circle cx="12" cy="3.5" r="1"/><circle cx="9" cy="13.5" r="1" fill="currentColor"/><circle cx="15" cy="13.5" r="1" fill="currentColor"/><path d="M2 12v3M22 12v3"/></svg></button>
+</div>
+<div class="toast" id="toast" role="status"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

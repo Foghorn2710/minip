@@ -1,0 +1,90 @@
+{
+  "selected_model": "RidgeRegression",
+  "artifact_path": "app\\ml\\highlight_regressor.pkl",
+  "total_videos": 86,
+  "train_videos": 69,
+  "val_videos": 17,
+  "train_frames": 8349,
+  "val_frames": 2042,
+  "feature_names": [
+    "rms_norm",
+    "rms_delta",
+    "rms_local_contrast",
+    "onset_norm",
+    "centroid_norm",
+    "zcr_norm",
+    "motion_norm",
+    "face_presence",
+    "speech_density",
+    "hook_density"
+  ],
+  "val_metrics": {
+    "mse": 0.07972,
+    "rmse": 0.28235,
+    "mae": 0.24369,
+    "r2_score": -0.0466
+  },
+  "train_metrics": {
+    "mse": 0.06812,
+    "rmse": 0.26101,
+    "mae": 0.21656,
+    "r2_score": 0.02038
+  },
+  "model_comparison": {
+    "LinearRegression": {
+      "train": {
+        "mse": 0.06801,
+        "rmse": 0.26078,
+        "mae": 0.21619,
+        "r2_score": 0.02208
+      },
+      "val": {
+        "mse": 0.08042,
+        "rmse": 0.28358,
+        "mae": 0.24496,
+        "r2_score": -0.05574
+      }
+    },
+    "RidgeRegression": {
+      "train": {
+        "mse": 0.06812,
+        "rmse": 0.26101,
+        "mae": 0.21656,
+        "r2_score": 0.02038
+      },
+      "val": {
+        "mse": 0.07954,
+        "rmse": 0.28203,
+        "mae": 0.24366,
+        "r2_score": -0.04421
+      }
+    },
+    "RandomForestRegressor": {
+      "train": {
+        "mse": 0.06337,
+        "rmse": 0.25173,
+        "mae": 0.20778,
+        "r2_score": 0.08877
+      },
+      "val": {
+        "mse": 0.08033,
+        "rmse": 0.28343,
+        "mae": 0.24535,
+        "r2_score": -0.05459
+      }
+    }
+  },
+  "feature_importances": {
+    "hook_density": 0.1142,
+    "centroid_norm": 0.059,
+    "motion_norm": 0.058,
+    "speech_density": 0.0535,
+    "zcr_norm": 0.0413,
+    "face_presence": 0.0412,
+    "rms_norm": 0.0274,
+    "rms_local_contrast": 0.0212,
+    "rms_delta": 0.0145,
+    "onset_norm": 0.008
+  },
+  "self_trained_videos": 3
+}
