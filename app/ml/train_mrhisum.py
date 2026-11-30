@@ -1,11 +1,18 @@
-"""Extract multimodal features on downloaded MR.HiSum videos and train MRHiSumHighlightNet."""
+"""Train Clippng's temporal highlight model on videos that still exist locally.
+
+Run from project root:
+    python -m app.ml.train_mrhisum
+Optional clean cache:
+    set CLIPPNG_REBUILD_CACHE=1
+"""
+from __future__ import annotations
 
 import json
 import os
 import subprocess
-import sys
 import tempfile
 import time
+from pathlib import Path
 
 import h5py
 import numpy as np
@@ -14,233 +21,295 @@ import torch.nn as nn
 import whisper
 from sklearn.metrics import average_precision_score
 
-sys.path.insert(0, os.getcwd())
-from app.config import WHISPER_MODEL_NAME, ensure_ffmpeg_on_path  # noqa: E402
-from app.ml.features import extract_multimodal_features  # noqa: E402
-from app.ml.model import FEATURE_NAMES, MRHiSumHighlightNet  # noqa: E402
+from app.config import WHISPER_MODEL_NAME, ensure_ffmpeg_on_path
+from app.ml.features import FEATURE_VERSION, extract_multimodal_features
+from app.ml.model import FEATURE_NAMES, MRHiSumHighlightNet
+
+ROOT = Path(".")
+DATA_DIR = ROOT / "data"
+VIDEO_DIR = DATA_DIR / "mrhisum_videos"
+MANIFEST_PATH = DATA_DIR / "mrhisum_manifest.json"
+H5_PATH = DATA_DIR / "mr_hisum.h5"
+CACHE_PATH = DATA_DIR / "mrhisum_features_cache_v2.npz"
+MODEL_PATH = Path("app/ml/mrhisum_highlight_net.pt")
+REPORT_PATH = Path("app/ml/training_report.json")
+SEED = 42
+EPOCHS = 60
+LR = 2e-4
 
 
-def compute_mrhisum_map(gt_scores: np.ndarray, pred_scores: np.ndarray, seg_len: int = 5) -> tuple[float, float]:
-    """Compute MAP@50 and MAP@15 highlight detection scores following MR.HiSum's segment evaluation."""
-    n = len(gt_scores)
-    if n < seg_len * 2:
+def compute_mrhisum_map(gt_scores: np.ndarray, pred_scores: np.ndarray,
+                        seg_len: int = 5) -> tuple[float, float]:
+    n = min(len(gt_scores), len(pred_scores))
+    n_segments = n // seg_len
+    if n_segments < 3:
         return 0.0, 0.0
-    gt_segs = np.array([np.mean(gt_scores[i : i + seg_len]) for i in range(0, n - seg_len + 1, seg_len)])
-    pred_segs = np.array([np.mean(pred_scores[i : i + seg_len]) for i in range(0, n - seg_len + 1, seg_len)])
-    if len(gt_segs) < 3:
-        return 0.0, 0.0
+    gt = np.asarray(gt_scores[:n_segments * seg_len]).reshape(n_segments, seg_len).mean(1)
+    pred = np.asarray(pred_scores[:n_segments * seg_len]).reshape(n_segments, seg_len).mean(1)
 
-    k50 = max(1, int(len(gt_segs) * 0.5))
-    k15 = max(1, int(len(gt_segs) * 0.15))
+    def ap_at_fraction(fraction: float) -> float:
+        k = max(1, int(round(len(gt) * fraction)))
+        labels = np.zeros(len(gt), dtype=np.int32)
+        labels[np.argsort(gt)[-k:]] = 1
+        return float(average_precision_score(labels, pred))
 
-    y_top50 = np.zeros(len(gt_segs), dtype=int)
-    y_top50[np.argsort(gt_segs)[-k50:]] = 1
-    y_top15 = np.zeros(len(gt_segs), dtype=int)
-    y_top15[np.argsort(gt_segs)[-k15:]] = 1
+    return ap_at_fraction(0.50), ap_at_fraction(0.15)
 
-    ap50 = float(average_precision_score(y_top50, pred_segs)) if np.sum(y_top50) > 0 else 0.0
-    ap15 = float(average_precision_score(y_top15, pred_segs)) if np.sum(y_top15) > 0 else 0.0
-    return ap50, ap15
+
+def _load_manifest() -> list[dict]:
+    with MANIFEST_PATH.open(encoding="utf-8") as f:
+        manifest = json.load(f)
+
+    # The manifest may still list the old 86. Only train on files that exist now.
+    available = {p.stem: p for p in VIDEO_DIR.glob("*") if p.suffix.lower() in {".mp4", ".mkv", ".webm"}}
+    selected = []
+    seen = set()
+    for item in manifest:
+        vid = str(item["video_id"])
+        path = available.get(vid)
+        if path is None or vid in seen:
+            continue
+        item = dict(item)
+        item["video_path"] = str(path)
+        selected.append(item)
+        seen.add(vid)
+    if len(selected) < 10:
+        raise RuntimeError(
+            f"Only {len(selected)} manifest videos have local video files; "
+            "check data/mrhisum_videos and data/mrhisum_manifest.json."
+        )
+    print(f"Found {len(selected)} manifest videos with local files.")
+    return selected
 
 
 def build_feature_cache() -> list[dict]:
     ensure_ffmpeg_on_path()
-    manifest_path = os.path.join("data", "mrhisum_manifest.json")
-    cache_path = os.path.join("data", "mrhisum_features_cache.npz")
+    manifest = _load_manifest()
+    rebuild = os.getenv("CLIPPNG_REBUILD_CACHE", "0") == "1"
 
-    with open(manifest_path, encoding="utf-8") as f:
-        manifest = json.load(f)
+    cached: dict[str, np.ndarray] = {}
+    if CACHE_PATH.exists() and not rebuild:
+        with np.load(CACHE_PATH, allow_pickle=False) as loaded:
+            if "__feature_version__" in loaded.files:
+                version = str(loaded["__feature_version__"].item())
+                if version == FEATURE_VERSION:
+                    cached = {k: loaded[k] for k in loaded.files if k != "__feature_version__"}
+                else:
+                    print(f"Cache version {version} != {FEATURE_VERSION}; rebuilding.")
+            else:
+                print("Legacy cache has no feature version; rebuilding.")
 
-    if len(manifest) < 30:
-        raise RuntimeError(f"Expected >= 30 videos in manifest, found {len(manifest)}")
-
-    h5_file = h5py.File(os.path.join("data", "mr_hisum.h5"), "r")
+    h5 = h5py.File(H5_PATH, "r")
     whisper_model = whisper.load_model(WHISPER_MODEL_NAME)
-    tmp_dir = tempfile.mkdtemp()
-
+    tmp_dir = Path(tempfile.mkdtemp(prefix="clippng_audio_"))
     samples: list[dict] = []
-    cached = {}
-    if os.path.exists(cache_path):
-        loaded = np.load(cache_path, allow_pickle=False)
-        for k in loaded.files:
-            cached[k] = loaded[k]
+    new_cache: dict[str, np.ndarray] = {}
 
-    for idx, item in enumerate(manifest, start=1):
-        vid = item["video_id"]
-        x_key = f"{vid}_X"
-        y_key = f"{vid}_y"
-        if x_key in cached and y_key in cached:
-            samples.append({
-                "video_id": vid,
-                "youtube_id": item["youtube_id"],
-                "X": cached[x_key],
-                "y": cached[y_key],
-            })
-            continue
+    try:
+        for index, item in enumerate(manifest, start=1):
+            vid = item["video_id"]
+            x_key, y_key = f"{vid}_X", f"{vid}_y"
 
-        video_path = item["video_path"]
-        audio_path = os.path.join(tmp_dir, f"{vid}.wav")
-        subprocess.run(
-            ["ffmpeg", "-y", "-i", video_path, "-vn", "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1", audio_path],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=True,
-        )
+            # Cached entries are reusable only for currently existing videos and this feature version.
+            if x_key in cached and y_key in cached:
+                feats, gt = cached[x_key], cached[y_key]
+            else:
+                video_path = item["video_path"]
+                audio_path = tmp_dir / f"{vid}.wav"
+                subprocess.run(
+                    ["ffmpeg", "-y", "-i", video_path, "-vn", "-acodec",
+                     "pcm_s16le", "-ar", "16000", "-ac", "1", str(audio_path)],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
+                )
+                transcript = whisper_model.transcribe(str(audio_path), fp16=False)
+                segments = [
+                    {"start": float(s.get("start", 0.0)),
+                     "end": float(s.get("end", 0.0)),
+                     "text": str(s.get("text", "")).strip()}
+                    for s in transcript.get("segments", [])
+                ]
+                feats, _ = extract_multimodal_features(video_path, str(audio_path), segments)
+                gt = np.asarray(h5[vid]["gtscore"], dtype=np.float32).reshape(-1)
+                try:
+                    audio_path.unlink()
+                except FileNotFoundError:
+                    pass
 
-        w_res = whisper_model.transcribe(audio_path, fp16=False)
-        segments = [
-            {"start": float(s.get("start", 0.0)), "end": float(s.get("end", 0.0)), "text": s.get("text", "").strip()}
-            for s in w_res.get("segments", [])
-        ]
-        feats, _ = extract_multimodal_features(video_path, audio_path, segments)
-        gt = np.array(h5_file[vid]["gtscore"], dtype=np.float32)
+            # Do not silently align by array truncation if arrays differ substantially.
+            if feats.ndim != 2 or feats.shape[1] != len(FEATURE_NAMES):
+                print(f"SKIP {vid}: invalid feature shape {feats.shape}")
+                continue
+            if len(feats) == 0 or len(gt) == 0:
+                print(f"SKIP {vid}: empty features or labels")
+                continue
+            length_gap = abs(len(feats) - len(gt))
+            if length_gap > 2:
+                print(
+                    f"SKIP {vid}: feature/label lengths differ "
+                    f"({len(feats)} vs {len(gt)}); inspect timestamp convention."
+                )
+                continue
+            t_len = min(len(feats), len(gt))
+            feats = np.asarray(feats[:t_len], dtype=np.float32)
+            gt = np.clip(np.asarray(gt[:t_len], dtype=np.float32), 0.0, 1.0)
 
-        # Align lengths between extracted 1s audio/video frames and gtscore
-        t_len = min(len(feats), len(gt))
-        if t_len < 30:
-            continue
-        feats = feats[:t_len]
-        gt = np.clip(gt[:t_len], 0.0, 1.0)
+            if not np.isfinite(feats).all() or not np.isfinite(gt).all():
+                print(f"SKIP {vid}: NaN/Inf found")
+                continue
 
-        cached[x_key] = feats
-        cached[y_key] = gt
-        samples.append({
-            "video_id": vid,
-            "youtube_id": item["youtube_id"],
-            "X": feats,
-            "y": gt,
-        })
-        if os.path.exists(audio_path):
-            os.remove(audio_path)
-        print(f"EXTRACTED [{idx}/{len(manifest)}] {vid}: shape={feats.shape} gt_mean={gt.mean():.3f}")
+            new_cache[x_key], new_cache[y_key] = feats, gt
+            samples.append({"video_id": vid, "youtube_id": item.get("youtube_id", ""),
+                            "X": feats, "y": gt})
+            print(f"[{index}/{len(manifest)}] {vid}: {len(gt)} seconds")
 
-    h5_file.close()
-    np.savez_compressed(cache_path, **cached)
-    for leftover in os.listdir(tmp_dir):
-        os.remove(os.path.join(tmp_dir, leftover))
-    os.rmdir(tmp_dir)
+    finally:
+        h5.close()
+        for p in tmp_dir.glob("*"):
+            try:
+                p.unlink()
+            except OSError:
+                pass
+        try:
+            tmp_dir.rmdir()
+        except OSError:
+            pass
+
+    np.savez_compressed(CACHE_PATH, __feature_version=np.array(FEATURE_VERSION), **new_cache)
+    print(f"Saved clean cache for {len(samples)} videos: {CACHE_PATH}")
     return samples
 
 
-def train() -> None:
-    t0 = time.perf_counter()
-    torch.manual_seed(42)
-    np.random.seed(42)
-
-    samples = build_feature_cache()
-    if len(samples) < 30:
-        raise RuntimeError(f"Need at least 30 valid extracted videos, got {len(samples)}")
-
-    # Video-level 80/20 split so validation evaluates generalization on unseen videos
-    perm = np.random.permutation(len(samples))
-    n_val = max(6, int(round(len(samples) * 0.2)))
-    val_idx = set(perm[:n_val].tolist())
-    train_samples = [s for i, s in enumerate(samples) if i not in val_idx]
-    val_samples = [s for i, s in enumerate(samples) if i in val_idx]
-
-    X_train = torch.tensor(np.concatenate([s["X"] for s in train_samples], axis=0), dtype=torch.float32)
-    y_train = torch.tensor(np.concatenate([s["y"] for s in train_samples], axis=0), dtype=torch.float32)
-
-    model = MRHiSumHighlightNet(in_dim=len(FEATURE_NAMES))
-    optimizer = torch.optim.AdamW(model.parameters(), lr=4e-4, weight_decay=1e-2)
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=80)
-    criterion = nn.MSELoss()
-
-    batch_size = 256
-    epoch_history = []
-    best_val_loss = float("inf")
-    best_state = None
-
-    for epoch in range(1, 81):
-        model.train()
-        idx_perm = torch.randperm(X_train.shape[0])
-        train_losses = []
-        for start in range(0, X_train.shape[0], batch_size):
-            batch_idx = idx_perm[start : start + batch_size]
-            xb = X_train[batch_idx]
-            yb = y_train[batch_idx]
-            optimizer.zero_grad()
-            preds = model(xb)
-            loss = criterion(preds, yb)
-            loss.backward()
-            optimizer.step()
-            train_losses.append(float(loss.item()))
-        scheduler.step()
-
-        model.eval()
-        val_losses = []
-        with torch.no_grad():
-            for vs in val_samples:
-                vx = torch.tensor(vs["X"], dtype=torch.float32)
-                vy = torch.tensor(vs["y"], dtype=torch.float32)
-                vp = model(vx)
-                val_losses.append(float(criterion(vp, vy).item()))
-
-        mean_train = float(np.mean(train_losses))
-        mean_val = float(np.mean(val_losses))
-        if mean_val < best_val_loss:
-            best_val_loss = mean_val
-            best_state = {k: v.clone() for k, v in model.state_dict().items()}
-
-        if epoch in (1, 20, 40, 60, 80):
-            epoch_history.append({"epoch": epoch, "train_mse": round(mean_train, 5), "val_mse": round(mean_val, 5)})
-            print(f"Epoch {epoch:02d}/80 | train_mse={mean_train:.5f} | val_mse={mean_val:.5f}")
-
-    if best_state is not None:
-        model.load_state_dict(best_state)
+def _evaluate(model: nn.Module, samples: list[dict]) -> dict:
     model.eval()
-
-    # Final validation evaluation (MAE, Pearson r, MAP@50, MAP@15)
-    maes, pearsons, map50s, map15s = [], [], [], []
+    maes, mses, pearsons, map50s, map15s = [], [], [], [], []
     with torch.no_grad():
-        for vs in val_samples:
-            vx = torch.tensor(vs["X"], dtype=torch.float32)
-            vp = model(vx).numpy()
-            gt = vs["y"]
-            maes.append(float(np.mean(np.abs(vp - gt))))
-            if np.std(vp) > 1e-6 and np.std(gt) > 1e-6:
-                pearsons.append(float(np.corrcoef(vp, gt)[0, 1]))
-            ap50, ap15 = compute_mrhisum_map(gt, vp)
+        for sample in samples:
+            x = torch.tensor(sample["X"], dtype=torch.float32)
+            y = sample["y"]
+            pred = model(x).cpu().numpy()
+            n = min(len(pred), len(y))
+            pred, y = pred[:n], y[:n]
+            maes.append(float(np.mean(np.abs(pred - y))))
+            mses.append(float(np.mean((pred - y) ** 2)))
+            if np.std(pred) > 1e-8 and np.std(y) > 1e-8:
+                pearsons.append(float(np.corrcoef(pred, y)[0, 1]))
+            ap50, ap15 = compute_mrhisum_map(y, pred)
             map50s.append(ap50)
             map15s.append(ap15)
+    return {
+        "mse": float(np.mean(mses)) if mses else 0.0,
+        "mae": float(np.mean(maes)) if maes else 0.0,
+        "pearson_r": float(np.mean(pearsons)) if pearsons else 0.0,
+        "map50": float(np.mean(map50s)) if map50s else 0.0,
+        "map15": float(np.mean(map15s)) if map15s else 0.0,
+    }
 
-    os.makedirs(os.path.join("app", "ml"), exist_ok=True)
-    ckpt_path = os.path.join("app", "ml", "mrhisum_highlight_net.pt")
-    report_path = os.path.join("app", "ml", "training_report.json")
 
+def train() -> None:
+    started = time.perf_counter()
+    torch.manual_seed(SEED)
+    np.random.seed(SEED)
+
+    samples = build_feature_cache()
+    if len(samples) < 10:
+        raise RuntimeError(f"Need at least 10 valid videos, got {len(samples)}")
+
+    rng = np.random.default_rng(SEED)
+    order = rng.permutation(len(samples))
+    n_val = max(2, int(round(len(samples) * 0.2)))
+    val_ids = set(order[:n_val].tolist())
+    train_samples = [s for i, s in enumerate(samples) if i not in val_ids]
+    val_samples = [s for i, s in enumerate(samples) if i in val_ids]
+    print(f"Split: {len(train_samples)} train videos / {len(val_samples)} validation videos")
+
+    model = MRHiSumHighlightNet(in_dim=len(FEATURE_NAMES))
+    optimizer = torch.optim.AdamW(model.parameters(), lr=LR, weight_decay=1e-3)
+    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
+        optimizer, mode="min", factor=0.5, patience=5
+    )
+    criterion = nn.SmoothL1Loss()
+    best_val = float("inf")
+    best_state = None
+    history = []
+    patience, stale = 10, 0
+
+    for epoch in range(1, EPOCHS + 1):
+        model.train()
+        train_losses = []
+        # Keep each video as a sequence; temporal model sees neighboring seconds.
+        rng.shuffle(train_samples)
+        for sample in train_samples:
+            x = torch.tensor(sample["X"], dtype=torch.float32)
+            y = torch.tensor(sample["y"], dtype=torch.float32)
+            optimizer.zero_grad()
+            pred = model(x)
+            loss = criterion(pred, y)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+            optimizer.step()
+            train_losses.append(float(loss.item()))
+
+        val_metrics = _evaluate(model, val_samples)
+        val_loss = val_metrics["mse"]
+        scheduler.step(val_loss)
+        train_loss = float(np.mean(train_losses)) if train_losses else 0.0
+        history.append({"epoch": epoch, "train_loss": train_loss, "val_mse": val_loss})
+        print(
+            f"Epoch {epoch:02d}/{EPOCHS} | train_loss={train_loss:.5f} "
+            f"| val_mse={val_loss:.5f} | val_r={val_metrics['pearson_r']:.4f} "
+            f"| map15={val_metrics['map15']:.4f}"
+        )
+
+        if val_loss < best_val:
+            best_val = val_loss
+            best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+            stale = 0
+        else:
+            stale += 1
+        if stale >= patience:
+            print(f"Early stopping at epoch {epoch}.")
+            break
+
+    if best_state is None:
+        raise RuntimeError("Training did not produce a valid checkpoint.")
+    model.load_state_dict(best_state)
+    final_metrics = _evaluate(model, val_samples)
+
+    MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
+    REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
     torch.save({
         "model_state_dict": model.state_dict(),
         "feature_names": FEATURE_NAMES,
-        "hidden_dims": (64, 32),
-        "dataset": "MR.HiSum (NeurIPS 2023)",
-    }, ckpt_path)
+        "model_type": "TCN",
+        "feature_version": FEATURE_VERSION,
+        "dataset": "MR.HiSum local videos",
+        "train_video_count": len(train_samples),
+        "val_video_count": len(val_samples),
+    }, MODEL_PATH)
 
     report = {
-        "model_name": "MRHiSumHighlightNet",
-        "dataset": "MRHiSum/MR.HiSum (YouTube-8M + Most Replayed gtscore)",
+        "model_name": "MRHiSumTemporalHighlightNet",
+        "model_type": "TCN",
+        "dataset": "MR.HiSum local videos",
         "total_videos_trained": len(samples),
         "train_video_count": len(train_samples),
         "val_video_count": len(val_samples),
-        "total_frames_1s": int(sum(len(s["y"]) for s in samples)),
+        "feature_version": FEATURE_VERSION,
         "feature_names": FEATURE_NAMES,
         "metrics": {
-            "best_val_mse": round(best_val_loss, 5),
-            "val_mae": round(float(np.mean(maes)), 4),
-            "val_pearson_r": round(float(np.mean(pearsons)) if pearsons else 0.0, 4),
-            "val_map50": round(float(np.mean(map50s)), 4),
-            "val_map15": round(float(np.mean(map15s)), 4),
+            "best_val_mse": round(final_metrics["mse"], 6),
+            "val_mae": round(final_metrics["mae"], 6),
+            "val_pearson_r": round(final_metrics["pearson_r"], 6),
+            "val_map50": round(final_metrics["map50"], 6),
+            "val_map15": round(final_metrics["map15"], 6),
         },
-        "training_time_sec": round(time.perf_counter() - t0, 2),
-        "epoch_history": epoch_history,
-        "videos": [
-            {"video_id": s["video_id"], "youtube_id": s["youtube_id"], "frames": int(len(s["y"]))}
-            for s in samples
-        ],
+        "training_time_sec": round(time.perf_counter() - started, 2),
+        "epoch_history": history,
+        "videos": [{"video_id": s["video_id"], "youtube_id": s["youtube_id"],
+                    "frames": len(s["y"])} for s in samples],
     }
-    with open(report_path, "w", encoding="utf-8") as f:
-        json.dump(report, f, indent=2)
-
-    print("TRAINING_COMPLETE:", json.dumps(report["metrics"]))
+    REPORT_PATH.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print("TRAINING_COMPLETE:", json.dumps(report["metrics"], indent=2))
 
 
 if __name__ == "__main__":

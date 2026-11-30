@@ -19,10 +19,10 @@
     "hook_density"
   ],
   "val_metrics": {
-    "mse": 0.07972,
-    "rmse": 0.28235,
-    "mae": 0.24369,
-    "r2_score": -0.0466
+    "mse": 0.07543,
+    "rmse": 0.27465,
+    "mae": 0.23369,
+    "r2_score": 0.00975
   },
   "train_metrics": {
     "mse": 0.06812,
@@ -86,5 +86,5 @@
     "rms_delta": 0.0145,
     "onset_norm": 0.008
   },
-  "self_trained_videos": 3
+  "self_trained_videos": 4
 }

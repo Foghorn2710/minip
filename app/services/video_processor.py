@@ -13,7 +13,7 @@ import torch
 import whisper
 
 from app.config import CLIPS_DIR, HOOK_KEYWORDS, UPLOAD_DIR, WHISPER_MODEL_NAME, ensure_ffmpeg_on_path
-from app.ml.features import extract_multimodal_features
+from app.ml.features import FEATURE_VERSION, extract_multimodal_features
 from app.ml.model import FEATURE_NAMES, MRHiSumHighlightNet
 
 ensure_ffmpeg_on_path()
@@ -28,22 +28,74 @@ _MODEL_VERSION = 1
 
 
 def _load_trained_highlight_net() -> tuple[MRHiSumHighlightNet | None, int]:
+    """Load only a checkpoint compatible with the current TCN and feature pipeline."""
     if not os.path.exists(CHECKPOINT_PATH):
         return None, 0
-    ckpt = torch.load(CHECKPOINT_PATH, map_location="cpu", weights_only=True)
-    hidden_dims = tuple(ckpt.get("hidden_dims", (64, 32)))
-    in_dim = len(ckpt.get("feature_names", FEATURE_NAMES))
-    net = MRHiSumHighlightNet(in_dim=in_dim, hidden_dims=hidden_dims)
-    net.load_state_dict(ckpt["model_state_dict"])
+
+    try:
+        ckpt = torch.load(CHECKPOINT_PATH, map_location="cpu", weights_only=True)
+    except Exception as exc:
+        print(f"[Clippng ML] Could not read highlight checkpoint: {exc}")
+        return None, 0
+
+    checkpoint_type = str(ckpt.get("model_type", "")).upper()
+    checkpoint_features = ckpt.get("feature_names", [])
+    checkpoint_feature_version = ckpt.get("feature_version")
+
+    # Never try to load the previous MLP weights into the new temporal model.
+    if checkpoint_type != "TCN":
+        print(
+            "[Clippng ML] Existing highlight checkpoint is not a TCN. "
+            "The neural scorer is disabled until the new training run completes."
+        )
+        return None, 0
+
+    if checkpoint_feature_version != FEATURE_VERSION:
+        print(
+            f"[Clippng ML] Checkpoint feature version {checkpoint_feature_version!r} "
+            f"does not match current features {FEATURE_VERSION!r}. Neural scorer disabled."
+        )
+        return None, 0
+
+    if list(checkpoint_features) != list(FEATURE_NAMES):
+        print("[Clippng ML] Checkpoint feature names do not match current features. Neural scorer disabled.")
+        return None, 0
+
+    net = MRHiSumHighlightNet(in_dim=len(FEATURE_NAMES))
+    try:
+        net.load_state_dict(ckpt["model_state_dict"], strict=True)
+    except Exception as exc:
+        print(f"[Clippng ML] TCN checkpoint weights are incompatible: {exc}")
+        return None, 0
+
     net.eval()
-    return net, int(ckpt.get("model_version", 1))
+    return net, int(ckpt.get("model_version", 2))
 
 
 def _load_trained_regressor() -> tuple[object | None, str]:
+    """Load a regressor only when it declares compatibility with current features."""
     if not os.path.exists(REGRESSOR_PATH):
         return None, "None"
-    bundle = joblib.load(REGRESSOR_PATH)
-    return bundle.get("model"), str(bundle.get("model_name", "SklearnRegressor"))
+
+    try:
+        bundle = joblib.load(REGRESSOR_PATH)
+    except Exception as exc:
+        print(f"[Clippng ML] Could not read regressor: {exc}")
+        return None, "Disabled"
+
+    # The existing regressor was trained with the old feature extraction.
+    # It must be retrained and saved with this feature_version before use.
+    if bundle.get("feature_version") != FEATURE_VERSION:
+        print(
+            "[Clippng ML] Existing regressor uses an older feature pipeline. "
+            "It will be ignored until retrained with the current features."
+        )
+        return None, "Disabled (feature mismatch)"
+
+    model = bundle.get("model")
+    if model is None:
+        return None, "None"
+    return model, str(bundle.get("model_name", "SklearnRegressor"))
 
 
 highlight_net, _MODEL_VERSION = _load_trained_highlight_net()
